@@ -1,0 +1,11 @@
+# PlatformIO
+.pio/
+.vscode/
+
+# Secrets (copy include/secrets.example.h to include/secrets.h)
+include/secrets.h
+
+# OS / Editor
+.DS_Store
+*.swp
+*~
