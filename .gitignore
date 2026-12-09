@@ -2,8 +2,9 @@
 .pio/
 .vscode/
 
-# Secrets (copy include/secrets.example.h to include/secrets.h)
+# Secrets & Location Config (copy *.example.h to *.h)
 include/secrets.h
+include/location_config.h
 
 # OS / Editor
 .DS_Store

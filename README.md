@@ -1,6 +1,6 @@
 # family-weather-matrix
 
-ESP32-S3 based 64x64 RGB LED matrix family weather station combining local balcony telemetry (Shelly BLU H&T via BTHome v2 BLE) with weather forecasts.
+ESP32-S3 based 64x64 RGB LED matrix family weather station combining live local balcony telemetry (Shelly BLU H&T ZB via passive BTHome v2 BLE) with Open-Meteo forecasts for Zurich/Meilen.
 
 ## Hardware
 
@@ -23,24 +23,28 @@ ESP32-S3 based 64x64 RGB LED matrix family weather station combining local balco
 
 > **Power safety:** Disconnect the external red `5V` jumper to the ESP32-S3 while connected over USB-C (keep `GND` connected). Display brightness is capped at `50/255` (~20%) by default.
 
-## Phase 1: Hardware Verification
+## Features
 
-Rotate the KY-040 encoder to cycle through 3 test screens:
+- **Time-sliced WiFi + BLE coexistence:** Fetches Open-Meteo + NTP over WiFi every 15 minutes, then turns WiFi completely off and runs a continuous passive BLE scan to catch every automatic 60-second Shelly BLU H&T broadcast (no button press needed).
+- **3 Views (KY-040 rotate to switch, click to return Home, long-press to refresh, 30s auto-return Home):**
+  1. **Home (`Kleider-Check`):** Live balcony temperature (green status dot = fresh Shelly reading, gray = Open-Meteo fallback), current weather icon, and pixel clothing recommendations (head, layers, rain gear) for morning (`VM`, 08–12h) and afternoon (`NM`, 14–17h).
+  2. **Day Timeline (`HEUTE`):** `08h` / `13h` / `18h` icons, temperatures, and rain probability bars.
+  3. **4-Day Trend (`4 TAGE`):** 4 columns with German weekdays, weather icons, min/max temperatures, and sea-level pressure (hPa).
 
-1. **Screen 0 (`RGB TEST`):** Outer border, R/G/B squares, title, and live encoder counter.
-2. **Screen 1 (Row Alignment):** Green top half (`OBEN 0-31`), blue bottom half (`UNTEN 32`), and red diagonal to check row addressing without pin `D`.
-3. **Screen 2 (`SHELLY`):** Press the encoder button to run a 5-second BTHome v2 BLE scan and display temperature, humidity, and battery (also logged over serial at `115200` baud).
+## Setup, Build & Flash
 
-## Build & Flash
+1. Copy `include/secrets.example.h` to `include/secrets.h` and enter your WiFi credentials (`include/secrets.h` is ignored by Git).
+2. Copy `include/location_config.example.h` to `include/location_config.h` and set your home coordinates (uses MeteoSwiss `ICON-CH2` via Open-Meteo; `include/location_config.h` is ignored by Git).
+3. Build and upload:
 
 ```bash
-# Build firmware
-pio run
-
-# Upload and open serial monitor
-pio run -t upload -t monitor
+pio run -t upload --upload-port /dev/cu.usbmodem5B901748101
+pio device monitor --port /dev/cu.usbmodem5B901748101 --baud 115200
 ```
 
-### Secrets (Phase 2)
+## Host Unit Checks
 
-Copy `include/secrets.example.h` to `include/secrets.h` and enter your WiFi credentials (`include/secrets.h` is ignored by Git).
+```bash
+c++ -std=c++17 -Wall -Wextra -Iinclude test/test_bthome_v2.cpp -o /tmp/test_bthome_v2 && /tmp/test_bthome_v2
+c++ -std=c++17 -Wall -Wextra -Iinclude test/test_weather_model.cpp -o /tmp/test_weather_model && /tmp/test_weather_model
+```
