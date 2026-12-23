@@ -50,14 +50,18 @@ inline bool parseBTHomeV2(const uint8_t* data, size_t len, ShellyReading& out) {
 
             case 0x02:  // Temperature (sint16 LE, 0.01 C)
                 if (i + 2 > len) return false;
-                parsed.tempC = static_cast<int16_t>(data[i] | (data[i + 1] << 8)) * 0.01f;
+                parsed.tempC = static_cast<int16_t>(
+                                   static_cast<uint16_t>(data[i]) |
+                                   (static_cast<uint16_t>(data[i + 1]) << 8)) * 0.01f;
                 parsed.hasTemp = true;
                 i += 2;
                 break;
 
             case 0x03:  // Humidity (uint16 LE, 0.01 %)
                 if (i + 2 > len) return false;
-                parsed.humidityPct = static_cast<uint16_t>(data[i] | (data[i + 1] << 8)) * 0.01f;
+                parsed.humidityPct = static_cast<uint16_t>(
+                                         static_cast<uint16_t>(data[i]) |
+                                         (static_cast<uint16_t>(data[i + 1]) << 8)) * 0.01f;
                 parsed.hasHumidity = true;
                 i += 2;
                 break;
@@ -77,7 +81,9 @@ inline bool parseBTHomeV2(const uint8_t* data, size_t len, ShellyReading& out) {
 
             case 0x45:  // Temperature (sint16 LE, 0.1 C)
                 if (i + 2 > len) return false;
-                parsed.tempC = static_cast<int16_t>(data[i] | (data[i + 1] << 8)) * 0.1f;
+                parsed.tempC = static_cast<int16_t>(
+                                   static_cast<uint16_t>(data[i]) |
+                                   (static_cast<uint16_t>(data[i + 1]) << 8)) * 0.1f;
                 parsed.hasTemp = true;
                 i += 2;
                 break;

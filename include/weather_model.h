@@ -51,6 +51,7 @@ struct DailySlot {
     bool valid = false;
     uint8_t weekdayIdx = 0;  // 0 = MO .. 6 = SO
     uint8_t wmoCode = 0;
+    uint8_t rainProb = 0;
     float minTempC = 0.0f;
     float maxTempC = 0.0f;
 };
@@ -65,7 +66,7 @@ struct WeatherData {
     WindowForecast morning;    // 07:30-12:00 (hours 08..12)
     WindowForecast afternoon;  // 13:30-17:30 (hours 14..17)
     TimelineSlot timeline[3];  // 08h, 13h, 18h
-    DailySlot daily[4];        // Today + next 3 days
+    DailySlot daily[3];        // Next 3 days (tomorrow .. +3 days)
 };
 
 // Map Open-Meteo WMO weather interpretation code to display icon category.
@@ -100,9 +101,9 @@ inline ClothingAdvice recommendClothing(const WindowForecast& w) {
     const WeatherKind kind = weatherKindFromWmo(w.worstWmoCode);
 
     // Body layers based on minimum expected temperature in the window
-    if (w.minTempC < 6.0f) {
+    if (w.minTempC < 8.0f) {
         a.body = Outerwear::WinterCoat;
-    } else if (w.minTempC < 14.0f) {
+    } else if (w.minTempC < 16.0f) {
         a.body = Outerwear::Jacket;
     } else if (w.minTempC < 20.0f) {
         a.body = Outerwear::Hoodie;
@@ -110,15 +111,8 @@ inline ClothingAdvice recommendClothing(const WindowForecast& w) {
         a.body = Outerwear::TShirt;
     }
 
-    // Headwear
-    if (w.minTempC < 6.0f) {
-        a.head = Headwear::Beanie;
-    } else if (w.maxTempC >= 20.0f &&
-               (kind == WeatherKind::Clear || kind == WeatherKind::PartlyCloudy)) {
-        a.head = Headwear::SunHat;
-    } else {
-        a.head = Headwear::None;
-    }
+    // Headwear: beanie below 8 C, cap at 8 C and above
+    a.head = (w.minTempC < 8.0f) ? Headwear::Beanie : Headwear::SunHat;
 
     // Rain / snow protection
     a.rainGear = (w.maxRainProb >= 40) || (w.totalRainMm >= 0.3f) ||
@@ -135,16 +129,17 @@ inline uint8_t weekdayFromIsoDate(const char* isoDate) {
         if (isoDate[i] < '0' || isoDate[i] > '9') return 0;
         y = y * 10 + (isoDate[i] - '0');
     }
-    if (isoDate[4] != '-' || isoDate[7] != '-') return 0;
+    if (isoDate[4] != '-') return 0;
     for (int i = 5; i < 7; ++i) {
         if (isoDate[i] < '0' || isoDate[i] > '9') return 0;
         m = m * 10 + (isoDate[i] - '0');
     }
+    if (isoDate[7] != '-') return 0;
     for (int i = 8; i < 10; ++i) {
         if (isoDate[i] < '0' || isoDate[i] > '9') return 0;
         d = d * 10 + (isoDate[i] - '0');
     }
-    if (m < 1 || m > 12 || d < 1 || d > 31) return 0;
+    if (y < 1 || m < 1 || m > 12 || d < 1 || d > 31) return 0;
 
     static constexpr int t[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
     if (m < 3) y -= 1;

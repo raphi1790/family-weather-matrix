@@ -25,7 +25,6 @@
 #include "location_config.h"
 #else
 #include "location_config.example.h"
-#define USING_EXAMPLE_LOCATION 1
 #endif
 
 namespace {
@@ -37,24 +36,26 @@ constexpr uint32_t LONG_PRESS_MS = 1500;
 constexpr uint32_t AUTO_HOME_TIMEOUT_MS = 30000;
 constexpr uint32_t WEATHER_REFRESH_OK_MS = 15UL * 60UL * 1000UL;
 constexpr uint32_t WEATHER_REFRESH_RETRY_MS = 2UL * 60UL * 1000UL;
-constexpr uint32_t SHELLY_FRESH_MS = 15UL * 60UL * 1000UL;
+constexpr uint32_t NTP_RESYNC_MS = 6UL * 60UL * 60UL * 1000UL;
+constexpr uint32_t SHELLY_FRESH_MS = 5UL * 60UL * 1000UL;
 constexpr uint32_t SHELLY_STALE_MS = 60UL * 60UL * 1000UL;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 15000;
 
 constexpr const char* TZ_ZURICH = "CET-1CEST,M3.5.0,M10.5.0/3";
 
-void buildOpenMeteoUrl(char* buf, size_t len) {
-    snprintf(
+bool buildOpenMeteoUrl(char* buf, size_t len) {
+    const int n = snprintf(
         buf, len,
         "https://api.open-meteo.com/v1/forecast?"
         "latitude=%.4f&longitude=%.4f&models=%s&timezone=%s&forecast_days=4"
         "&current=temperature_2m,weather_code,pressure_msl,is_day"
         "&hourly=temperature_2m,precipitation_probability,precipitation,weather_code"
-        "&daily=weather_code,temperature_2m_max,temperature_2m_min",
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         LOCATION_LAT, LOCATION_LON, OPEN_METEO_MODEL, OPEN_METEO_TIMEZONE);
+    return n > 0 && static_cast<size_t>(n) < len;
 }
 
-constexpr int8_t ENC_TRANSITION_TABLE[16] = {
+DRAM_ATTR const int8_t ENC_TRANSITION_TABLE[16] = {
      0, -1,  1,  0,
      1,  0,  0, -1,
     -1,  0,  0,  1,
@@ -64,6 +65,7 @@ constexpr int8_t ENC_TRANSITION_TABLE[16] = {
 MatrixPanel_I2S_DMA* display = nullptr;
 bool bleInitialized = false;
 bool ntpSynced = false;
+uint32_t lastNtpSyncMs = 0;
 
 volatile int32_t encoderRawSteps = 0;
 volatile uint8_t encoderPrevState = 0;
@@ -74,6 +76,7 @@ uint32_t lastInteractionMs = 0;
 uint32_t lastWeatherAttemptMs = 0;
 bool lastWeatherOk = false;
 int lastDisplayedMinute = -1;
+uint8_t lastHomeSensorState = 0;
 
 // Shared BLE state written from BLE stack task, read from loop()
 portMUX_TYPE bleMux = portMUX_INITIALIZER_UNLOCKED;
@@ -118,7 +121,7 @@ void onBleDeviceFound(const BLEAdvertisedDevice& device) {
         }
 
         ShellyReading candidate;
-        if (parseBTHomeV2(bytes, len, candidate)) {
+        if (parseBTHomeV2(bytes, len, candidate) && (candidate.hasTemp || candidate.hasHumidity)) {
             candidate.rssi = device.getRSSI();
             const String addr = device.getAddress().toString();
             strncpy(candidate.address, addr.c_str(), sizeof(candidate.address) - 1);
@@ -186,6 +189,12 @@ void drawStatusBanner(const char* line1, const char* line2 = nullptr) {
     }
 }
 
+uint8_t clampRainProb(int value) {
+    if (value < 0) return 0;
+    if (value > 100) return 100;
+    return static_cast<uint8_t>(value);
+}
+
 WindowForecast aggregateHourlyWindow(JsonArrayConst temps,
                                      JsonArrayConst rainProbs,
                                      JsonArrayConst rainMms,
@@ -193,33 +202,42 @@ WindowForecast aggregateHourlyWindow(JsonArrayConst temps,
                                      size_t startHour,
                                      size_t endHour) {
     WindowForecast w;
-    if (temps.size() <= endHour || rainProbs.size() <= endHour ||
-        rainMms.size() <= endHour || wmoCodes.size() <= endHour) {
+    if (startHour > endHour || temps.size() <= endHour || wmoCodes.size() <= endHour) {
         return w;
     }
 
-    w.valid = true;
+    bool hasTemp = false;
+    bool hasWmo = false;
     w.minTempC = 999.0f;
     w.maxTempC = -999.0f;
     uint8_t bestSeverity = 0;
 
     for (size_t h = startHour; h <= endHour; ++h) {
-        const float t = temps[h] | 0.0f;
-        const uint8_t rp = rainProbs[h] | 0;
-        const float rm = rainMms[h] | 0.0f;
-        const uint8_t code = wmoCodes[h] | 0;
-
-        if (t < w.minTempC) w.minTempC = t;
-        if (t > w.maxTempC) w.maxTempC = t;
-        if (rp > w.maxRainProb) w.maxRainProb = rp;
-        w.totalRainMm += rm;
-
-        const uint8_t sev = wmoSeverity(code);
-        if (sev >= bestSeverity) {
-            bestSeverity = sev;
-            w.worstWmoCode = code;
+        if (!temps[h].isNull()) {
+            const float t = temps[h].as<float>();
+            if (!hasTemp || t < w.minTempC) w.minTempC = t;
+            if (!hasTemp || t > w.maxTempC) w.maxTempC = t;
+            hasTemp = true;
+        }
+        if (h < rainProbs.size() && !rainProbs[h].isNull()) {
+            const uint8_t rp = clampRainProb(rainProbs[h].as<int>());
+            if (rp > w.maxRainProb) w.maxRainProb = rp;
+        }
+        if (h < rainMms.size() && !rainMms[h].isNull()) {
+            const float rm = rainMms[h].as<float>();
+            if (rm > 0.0f) w.totalRainMm += rm;
+        }
+        if (!wmoCodes[h].isNull()) {
+            const uint8_t code = static_cast<uint8_t>(wmoCodes[h].as<int>());
+            const uint8_t sev = wmoSeverity(code);
+            if (!hasWmo || sev > bestSeverity) {
+                bestSeverity = sev;
+                w.worstWmoCode = code;
+                hasWmo = true;
+            }
         }
     }
+    w.valid = hasTemp;
     return w;
 }
 
@@ -229,8 +247,11 @@ bool fetchOpenMeteo(WeatherData& out) {
     // upgrade to esp_crt_bundle_attach() if TLS pinning is ever required.
     client.setInsecure();
 
-    char url[384];
-    buildOpenMeteoUrl(url, sizeof(url));
+    char url[512];
+    if (!buildOpenMeteoUrl(url, sizeof(url))) {
+        Serial.println("[HTTP] Open-Meteo URL buffer too small");
+        return false;
+    }
     Serial.printf("[HTTP] Fetching %s (%.4f, %.4f) [%s]\n",
                   LOCATION_NAME, LOCATION_LAT, LOCATION_LON, OPEN_METEO_MODEL);
 
@@ -263,6 +284,7 @@ bool fetchOpenMeteo(WeatherData& out) {
     filter["daily"]["weather_code"] = true;
     filter["daily"]["temperature_2m_max"] = true;
     filter["daily"]["temperature_2m_min"] = true;
+    filter["daily"]["precipitation_probability_max"] = true;
 
     JsonDocument doc;
     const DeserializationError err =
@@ -295,11 +317,13 @@ bool fetchOpenMeteo(WeatherData& out) {
     constexpr size_t TIMELINE_HOURS[3] = {8, 13, 18};
     for (int i = 0; i < 3; ++i) {
         const size_t h = TIMELINE_HOURS[i];
-        if (hTemp.size() > h && hProb.size() > h && hWmo.size() > h) {
+        if (hTemp.size() > h && !hTemp[h].isNull() &&
+            hWmo.size() > h && !hWmo[h].isNull()) {
             parsed.timeline[i].valid = true;
-            parsed.timeline[i].tempC = hTemp[h] | 0.0f;
-            parsed.timeline[i].rainProb = hProb[h] | 0;
-            parsed.timeline[i].wmoCode = hWmo[h] | 0;
+            parsed.timeline[i].tempC = hTemp[h].as<float>();
+            parsed.timeline[i].rainProb =
+                (hProb.size() > h && !hProb[h].isNull()) ? clampRainProb(hProb[h].as<int>()) : 0;
+            parsed.timeline[i].wmoCode = static_cast<uint8_t>(hWmo[h].as<int>());
         }
     }
 
@@ -307,15 +331,24 @@ bool fetchOpenMeteo(WeatherData& out) {
     JsonArrayConst dWmo = doc["daily"]["weather_code"].as<JsonArrayConst>();
     JsonArrayConst dMin = doc["daily"]["temperature_2m_min"].as<JsonArrayConst>();
     JsonArrayConst dMax = doc["daily"]["temperature_2m_max"].as<JsonArrayConst>();
+    JsonArrayConst dRainProb = doc["daily"]["precipitation_probability_max"].as<JsonArrayConst>();
 
-    for (int i = 0; i < 4; ++i) {
-        if (dTime.size() > static_cast<size_t>(i) && dWmo.size() > static_cast<size_t>(i) &&
-            dMin.size() > static_cast<size_t>(i) && dMax.size() > static_cast<size_t>(i)) {
+    // Skip index 0 (today); show the next 3 days (tomorrow .. +3 days)
+    for (int i = 0; i < 3; ++i) {
+        const size_t src = static_cast<size_t>(i + 1);
+        if (dTime.size() > src && dWmo.size() > src &&
+            dMin.size() > src && dMax.size() > src &&
+            !dTime[src].isNull() && !dWmo[src].isNull() &&
+            !dMin[src].isNull() && !dMax[src].isNull()) {
             parsed.daily[i].valid = true;
-            parsed.daily[i].weekdayIdx = weekdayFromIsoDate(dTime[i] | "");
-            parsed.daily[i].wmoCode = dWmo[i] | 0;
-            parsed.daily[i].minTempC = dMin[i] | 0.0f;
-            parsed.daily[i].maxTempC = dMax[i] | 0.0f;
+            parsed.daily[i].weekdayIdx = weekdayFromIsoDate(dTime[src] | "");
+            parsed.daily[i].wmoCode = static_cast<uint8_t>(dWmo[src].as<int>());
+            parsed.daily[i].rainProb =
+                (dRainProb.size() > src && !dRainProb[src].isNull())
+                    ? clampRainProb(dRainProb[src].as<int>())
+                    : 0;
+            parsed.daily[i].minTempC = dMin[src].as<float>();
+            parsed.daily[i].maxTempC = dMax[src].as<float>();
         }
     }
 
@@ -333,6 +366,7 @@ void refreshWeatherViaWifi(bool showStatus) {
     Serial.println("[WIFI] include/secrets.h missing; copy include/secrets.example.h and set credentials.");
     if (showStatus && !weather.valid) {
         drawStatusBanner(LABEL_NO_WIFI, "secrets.h");
+        delay(2000);
     }
     return;
 #endif
@@ -355,12 +389,17 @@ void refreshWeatherViaWifi(bool showStatus) {
     if (WiFi.status() == WL_CONNECTED) {
         Serial.printf("[WIFI] Connected (%s)\n", WiFi.localIP().toString().c_str());
 
-        if (!ntpSynced) {
+        if (!ntpSynced || (millis() - lastNtpSyncMs) >= NTP_RESYNC_MS) {
             configTzTime(TZ_ZURICH, "pool.ntp.org", "time.google.com");
-            struct tm timeinfo{};
-            if (getLocalTime(&timeinfo, 3000)) {
-                ntpSynced = true;
-                Serial.printf("[NTP] Synced: %02d:%02d\n", timeinfo.tm_hour, timeinfo.tm_min);
+            if (!ntpSynced) {
+                struct tm timeinfo{};
+                if (getLocalTime(&timeinfo, 3000)) {
+                    ntpSynced = true;
+                    lastNtpSyncMs = millis();
+                    Serial.printf("[NTP] Synced: %02d:%02d\n", timeinfo.tm_hour, timeinfo.tm_min);
+                }
+            } else {
+                lastNtpSyncMs = millis();
             }
         }
 
@@ -383,40 +422,85 @@ void refreshWeatherViaWifi(bool showStatus) {
     // Power down WiFi radio completely so BLE + HUB75 DMA run contention-free
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
+    lastWeatherAttemptMs = millis();
     startBackgroundBleScan();
 }
 
 // ============================================================================
 // UI Rendering (64x64)
 // ============================================================================
-void drawCompactTemp(int16_t x, int16_t y, float tempC) {
+// 2 = fresh (< 5 min), 1 = aging (5..60 min), 0 = none or stale (>= 60 min)
+uint8_t shellyFreshnessState(uint32_t now) {
+    if (!balconyReading.valid || (!balconyReading.hasTemp && !balconyReading.hasHumidity)) {
+        return 0;
+    }
+    if (static_cast<int32_t>(now - balconyTimestampMs) < 0) {
+        return 2;  // BLE callback on Core 0 timestamped slightly ahead of loop()'s now
+    }
+    const uint32_t age = now - balconyTimestampMs;
+    if (age < SHELLY_FRESH_MS) return 2;
+    if (age < SHELLY_STALE_MS) return 1;
+    return 0;
+}
+
+void formatShortTemp(char* buf, size_t len, float tempC) {
+    const int rounded = static_cast<int>(lroundf(tempC));
+    snprintf(buf, len, (rounded <= -10) ? "%d" : "%dC", rounded);
+}
+
+void drawRainBar(int16_t x, int16_t y, uint8_t rainProb) {
+    display->drawRect(x, y, 17, 5, ui::COL_MID_GRAY);
+    const uint8_t capped = (rainProb > 100) ? 100 : rainProb;
+    const int16_t fillW = static_cast<int16_t>((static_cast<uint32_t>(capped) * 15) / 100);
+    if (fillW > 0) {
+        display->fillRect(x + 1, y + 1, fillW, 3, ui::COL_CYAN);
+    }
+}
+
+// Returns the rightmost x coordinate drawn (exclusive) so callers can place humidity cleanly.
+int16_t drawCompactTemp(int16_t x, int16_t y, float tempC, bool allowWideDecimal) {
     const uint16_t col = ui::tempColor(tempC);
     const int tenths = static_cast<int>(lroundf(tempC * 10.0f));
-    const bool neg = tenths < 0;
-    const int absTenths = neg ? -tenths : tenths;
-    const int whole = absTenths / 10;
-    const int frac = absTenths % 10;
+    const bool showDecimal = allowWideDecimal || (tenths >= 0 && tenths <= 99);
 
     char wholeBuf[16];
-    snprintf(wholeBuf, sizeof(wholeBuf), "%s%d", neg ? "-" : "", whole);
+    int16_t degX = x;
 
-    display->setTextColor(col);
-    display->setTextSize(2);
-    display->setCursor(x, y);
-    display->print(wholeBuf);
+    if (showDecimal) {
+        const bool neg = tenths < 0;
+        const int absTenths = neg ? -tenths : tenths;
+        const int whole = absTenths / 10;
+        const int frac = absTenths % 10;
 
-    const int16_t fracX = x + static_cast<int16_t>(strlen(wholeBuf)) * 12;
-    char fracBuf[6];
-    snprintf(fracBuf, sizeof(fracBuf), ".%d", frac);
-    display->setTextSize(1);
-    display->setCursor(fracX, y + 7);
-    display->print(fracBuf);
+        snprintf(wholeBuf, sizeof(wholeBuf), "%s%d", neg ? "-" : "", whole);
+        display->setTextColor(col);
+        display->setTextSize(2);
+        display->setCursor(x, y);
+        display->print(wholeBuf);
+
+        const int16_t fracX = x + static_cast<int16_t>(strlen(wholeBuf)) * 12;
+        char fracBuf[6];
+        snprintf(fracBuf, sizeof(fracBuf), ".%d", frac);
+        display->setTextSize(1);
+        display->setCursor(fracX, y + 7);
+        display->print(fracBuf);
+        degX = fracX + 12;
+    } else {
+        const int rounded = static_cast<int>(lroundf(tempC));
+        snprintf(wholeBuf, sizeof(wholeBuf), "%d", rounded);
+        display->setTextColor(col);
+        display->setTextSize(2);
+        display->setCursor(x, y);
+        display->print(wholeBuf);
+        degX = x + static_cast<int16_t>(strlen(wholeBuf)) * 12;
+    }
 
     // Tiny 2x2 degree square
-    const int16_t degX = fracX + 12;
     if (degX + 2 < PANEL_RES_X) {
         display->drawRect(degX, y + 1, 2, 2, col);
+        return degX + 2;
     }
+    return degX;
 }
 
 void drawClothingRow(int16_t y, const char* label, uint16_t labelCol, const WindowForecast& w) {
@@ -433,7 +517,7 @@ void drawClothingRow(int16_t y, const char* label, uint16_t labelCol, const Wind
     }
 
     char tempBuf[8];
-    snprintf(tempBuf, sizeof(tempBuf), "%dC", static_cast<int>(lroundf(w.minTempC)));
+    formatShortTemp(tempBuf, sizeof(tempBuf), w.minTempC);
     display->setTextColor(ui::tempColor(w.minTempC));
     display->setCursor(1, y + 10);
     display->print(tempBuf);
@@ -453,25 +537,36 @@ void drawView0Home() {
         ui::drawWeatherIcon12(*display, 2, 3, weather.currentWmoCode, weather.isDay);
     }
 
-    // Live balcony temperature (prefer fresh Shelly reading, else Open-Meteo fallback)
+    // Top sensor readings (Shelly only; blank when no/stale reading)
     const uint32_t now = millis();
-    const bool hasBalcony = balconyReading.valid && balconyReading.hasTemp &&
-                            (now - balconyTimestampMs) < SHELLY_STALE_MS;
+    const uint8_t sensorState = shellyFreshnessState(now);
+    lastHomeSensorState = sensorState;
 
-    if (hasBalcony) {
-        drawCompactTemp(16, 2, balconyReading.tempC);
-        const uint16_t dotCol = ((now - balconyTimestampMs) < SHELLY_FRESH_MS)
-                                    ? ui::COL_GREEN
-                                    : ui::COL_YELLOW;
-        display->fillRect(61, 2, 2, 2, dotCol);
-    } else if (weather.valid) {
-        drawCompactTemp(16, 2, weather.currentTempC);
-        display->fillRect(61, 2, 2, 2, ui::COL_GRAY);
-    } else {
-        display->setTextSize(1);
-        display->setTextColor(ui::COL_GRAY);
-        display->setCursor(18, 6);
-        display->print(LABEL_NO_DATA);
+    if (sensorState > 0) {
+        int16_t tempEndX = 16;
+        if (balconyReading.hasTemp) {
+            tempEndX = drawCompactTemp(16, 2, balconyReading.tempC, !balconyReading.hasHumidity);
+        }
+
+        if (balconyReading.hasHumidity) {
+            int humPct = static_cast<int>(lroundf(balconyReading.humidityPct));
+            if (humPct < 0) humPct = 0;
+            if (humPct > 99) humPct = 99;
+            char humBuf[6];
+            snprintf(humBuf, sizeof(humBuf), "%d%%", humPct);
+            const int16_t humW = static_cast<int16_t>(strlen(humBuf)) * 6 - 1;
+            const int16_t humX = PANEL_RES_X - 1 - humW;
+            if (!balconyReading.hasTemp || (tempEndX + 2 <= humX)) {
+                display->setTextSize(1);
+                display->setTextColor(ui::COL_LIGHT_GRAY);
+                display->setCursor(humX, 10);
+                display->print(humBuf);
+            }
+        }
+
+        if (sensorState == 2) {
+            display->fillRect(61, 2, 2, 2, ui::COL_GREEN);
+        }
     }
 
     display->drawFastHLine(1, 19, 62, ui::COL_DARK_GRAY);
@@ -504,7 +599,7 @@ void drawView1DayTimeline() {
     constexpr const char* HOUR_LABELS[3] = {LABEL_HOUR_08, LABEL_HOUR_13, LABEL_HOUR_18};
     for (int i = 0; i < 3; ++i) {
         const int16_t colX = i * 21;
-        display->setTextColor(ui::COL_GRAY);
+        display->setTextColor(ui::COL_LIGHT_GRAY);
         display->setCursor(colX + 2, 13);
         display->print(HOUR_LABELS[i]);
 
@@ -516,28 +611,24 @@ void drawView1DayTimeline() {
         ui::drawWeatherIcon12(*display, colX + 4, 23, s.wmoCode, true);
 
         char tBuf[8];
-        snprintf(tBuf, sizeof(tBuf), "%dC", static_cast<int>(lroundf(s.tempC)));
+        formatShortTemp(tBuf, sizeof(tBuf), s.tempC);
         display->setTextColor(ui::tempColor(s.tempC));
         display->setCursor(colX + 2, 38);
         display->print(tBuf);
 
         // Rain probability bar + percentage
-        display->drawRect(colX + 2, 49, 17, 5, ui::COL_DARK_GRAY);
-        const int16_t fillW = static_cast<int16_t>((static_cast<uint32_t>(s.rainProb) * 15) / 100);
-        if (fillW > 0) {
-            display->fillRect(colX + 3, 50, fillW, 3, ui::COL_BLUE);
-        }
+        drawRainBar(colX + 2, 49, s.rainProb);
 
         char rBuf[6];
         const uint8_t cappedProb = (s.rainProb > 99) ? 99 : s.rainProb;
         snprintf(rBuf, sizeof(rBuf), "%u%%", cappedProb);
-        display->setTextColor(s.rainProb >= 40 ? ui::COL_CYAN : ui::COL_GRAY);
+        display->setTextColor(s.rainProb >= 40 ? ui::COL_CYAN : ui::COL_LIGHT_GRAY);
         display->setCursor(colX + 2, 56);
         display->print(rBuf);
     }
 }
 
-void drawView2FourDayTrend() {
+void drawView2ThreeDayTrend() {
     display->clearScreen();
     display->setTextWrap(false);
     display->setTextSize(1);
@@ -546,39 +637,36 @@ void drawView2FourDayTrend() {
     display->setCursor(2, 1);
     display->print(LABEL_TREND_TITLE);
 
-    if (weather.valid && weather.pressureMslHpa > 800.0f) {
-        char pBuf[8];
-        snprintf(pBuf, sizeof(pBuf), "%.0f", weather.pressureMslHpa);
-        display->setTextColor(ui::COL_GRAY);
-        display->setCursor(39, 1);
-        display->print(pBuf);
-    }
-
     display->drawFastHLine(0, 10, 64, ui::COL_DARK_GRAY);
 
-    for (int i = 0; i < 4; ++i) {
-        const int16_t colX = i * 16;
+    for (int i = 0; i < 3; ++i) {
+        const int16_t colX = i * 21;
         const DailySlot& d = weather.daily[i];
         if (!d.valid) {
             continue;
         }
 
-        display->setTextColor(i == 0 ? ui::COL_YELLOW : ui::COL_GRAY);
-        display->setCursor(colX + 2, 13);
+        display->setTextColor(ui::COL_LIGHT_GRAY);
+        display->setCursor(colX + 5, 13);
         display->print(WEEKDAY_LABELS[d.weekdayIdx % 7]);
 
-        ui::drawWeatherIcon12(*display, colX + 2, 23, d.wmoCode, true);
+        ui::drawWeatherIcon12(*display, colX + 4, 22, d.wmoCode, true);
 
-        char buf[6];
-        snprintf(buf, sizeof(buf), "%d", static_cast<int>(lroundf(d.maxTempC)));
+        char buf[8];
+        formatShortTemp(buf, sizeof(buf), d.maxTempC);
+        const int16_t maxW = static_cast<int16_t>(strlen(buf)) * 6 - 1;
         display->setTextColor(ui::COL_ORANGE);
-        display->setCursor(colX + 2, 39);
+        display->setCursor(colX + (21 - maxW) / 2, 36);
         display->print(buf);
 
-        snprintf(buf, sizeof(buf), "%d", static_cast<int>(lroundf(d.minTempC)));
+        formatShortTemp(buf, sizeof(buf), d.minTempC);
+        const int16_t minW = static_cast<int16_t>(strlen(buf)) * 6 - 1;
         display->setTextColor(ui::COL_CYAN);
-        display->setCursor(colX + 2, 51);
+        display->setCursor(colX + (21 - minW) / 2, 46);
         display->print(buf);
+
+        // Daily max rain probability bar (matching HEUTE style)
+        drawRainBar(colX + 2, 56, d.rainProb);
     }
 }
 
@@ -591,7 +679,7 @@ void renderCurrentView() {
             drawView1DayTimeline();
             break;
         case 2:
-            drawView2FourDayTrend();
+            drawView2ThreeDayTrend();
             break;
         default:
             break;
@@ -609,7 +697,7 @@ void setup() {
                   static_cast<unsigned long>(ESP.getFlashChipSize() / (1024 * 1024)),
                   static_cast<unsigned long>(ESP.getPsramSize()));
 
-    // Configure HUB75 DMA display (Waveshare 64x64 with PIN_D = -1)
+    // Configure HUB75 DMA display (Waveshare 64x64)
     HUB75_I2S_CFG::i2s_pins pins = {
         PIN_R1, PIN_G1, PIN_B1,
         PIN_R2, PIN_G2, PIN_B2,
@@ -642,6 +730,9 @@ void setup() {
     attachInterrupt(digitalPinToInterrupt(PIN_ENC_CLK), onEncoderEdge, CHANGE);
     attachInterrupt(digitalPinToInterrupt(PIN_ENC_DT), onEncoderEdge, CHANGE);
 
+    // Avoid NVS flash writes on every 15-minute WiFi connect/disconnect cycle
+    WiFi.persistent(false);
+
     // Fetch initial Open-Meteo forecast (turns WiFi off afterwards and starts passive BLE scan)
     refreshWeatherViaWifi(true);
     startBackgroundBleScan();
@@ -651,10 +742,11 @@ void setup() {
 }
 
 void loop() {
-    const uint32_t now = millis();
+    uint32_t now = millis();
 
     // 1. Check for fresh background Shelly BLU H&T reading
     bool gotNewBle = false;
+    const ShellyReading prevBalcony = balconyReading;
     portENTER_CRITICAL(&bleMux);
     if (bleDataDirty) {
         balconyReading = bleSharedReading;
@@ -668,7 +760,13 @@ void loop() {
         Serial.printf("[BLE] Balcony update (%s): T=%.1f C, H=%.0f%%, Bat=%u%%, RSSI=%d dBm\n",
                       balconyReading.address, balconyReading.tempC, balconyReading.humidityPct,
                       balconyReading.batteryPct, balconyReading.rssi);
-        if (currentView == 0) {
+        const bool displayChanged =
+            (lastHomeSensorState != 2) ||
+            (prevBalcony.hasTemp != balconyReading.hasTemp) ||
+            (prevBalcony.hasHumidity != balconyReading.hasHumidity) ||
+            (lroundf(prevBalcony.tempC * 10.0f) != lroundf(balconyReading.tempC * 10.0f)) ||
+            (lroundf(prevBalcony.humidityPct) != lroundf(balconyReading.humidityPct));
+        if (currentView == 0 && displayChanged) {
             renderCurrentView();
         }
     }
@@ -725,6 +823,8 @@ void loop() {
         longPressHandled = true;
         Serial.println("[UI] Long press -> Manual weather refresh");
         refreshWeatherViaWifi(false);
+        now = millis();
+        lastInteractionMs = now;
         renderCurrentView();
     }
 
@@ -739,11 +839,18 @@ void loop() {
     const uint32_t refreshInterval = lastWeatherOk ? WEATHER_REFRESH_OK_MS : WEATHER_REFRESH_RETRY_MS;
     if ((now - lastWeatherAttemptMs) >= refreshInterval) {
         refreshWeatherViaWifi(false);
+        now = millis();
         renderCurrentView();
     }
 
-    // 6. Keep clock updated once per minute on View 1
-    if (currentView == 1 && ntpSynced) {
+    // 6. Keep clock updated once per minute on View 1, and sensor freshness dot on View 0
+    const uint8_t sensorState = shellyFreshnessState(now);
+    if (sensorState == 0 && balconyReading.valid) {
+        balconyReading.valid = false;  // Prevent 49.7-day millis() rollover resurrection
+    }
+    if (currentView == 0 && sensorState != lastHomeSensorState) {
+        renderCurrentView();
+    } else if (currentView == 1 && ntpSynced) {
         struct tm timeinfo{};
         if (getLocalTime(&timeinfo, 5) && timeinfo.tm_min != lastDisplayedMinute) {
             renderCurrentView();

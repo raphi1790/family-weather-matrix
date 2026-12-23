@@ -11,18 +11,22 @@ constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
     return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
 }
 
-constexpr uint16_t COL_WHITE     = rgb565(255, 255, 255);
-constexpr uint16_t COL_GRAY      = rgb565(130, 130, 130);
-constexpr uint16_t COL_DARK_GRAY = rgb565(45, 45, 45);
-constexpr uint16_t COL_YELLOW    = rgb565(255, 210, 0);
-constexpr uint16_t COL_ORANGE    = rgb565(255, 130, 20);
-constexpr uint16_t COL_RED       = rgb565(255, 55, 55);
-constexpr uint16_t COL_CYAN      = rgb565(40, 210, 255);
-constexpr uint16_t COL_BLUE      = rgb565(50, 120, 255);
-constexpr uint16_t COL_GREEN     = rgb565(50, 220, 90);
-constexpr uint16_t COL_CLOUD     = rgb565(180, 190, 205);
-constexpr uint16_t COL_CLOUD_DK  = rgb565(110, 120, 135);
-constexpr uint16_t COL_PURPLE    = rgb565(175, 95, 255);
+constexpr uint16_t COL_WHITE      = rgb565(255, 255, 255);
+constexpr uint16_t COL_LIGHT_GRAY = rgb565(210, 210, 210);
+constexpr uint16_t COL_GRAY       = rgb565(130, 130, 130);
+constexpr uint16_t COL_MID_GRAY   = rgb565(120, 120, 120);
+constexpr uint16_t COL_DARK_GRAY  = rgb565(45, 45, 45);
+constexpr uint16_t COL_YELLOW     = rgb565(255, 210, 0);
+constexpr uint16_t COL_ORANGE     = rgb565(255, 130, 20);
+constexpr uint16_t COL_RED        = rgb565(255, 55, 55);
+constexpr uint16_t COL_CYAN       = rgb565(40, 210, 255);
+constexpr uint16_t COL_BLUE       = rgb565(50, 120, 255);
+constexpr uint16_t COL_NAVY       = rgb565(20, 55, 150);
+constexpr uint16_t COL_GREEN      = rgb565(50, 220, 90);
+constexpr uint16_t COL_CLOUD      = rgb565(180, 190, 205);
+constexpr uint16_t COL_CLOUD_DK   = rgb565(110, 120, 135);
+constexpr uint16_t COL_PURPLE     = rgb565(175, 95, 255);
+constexpr uint16_t COL_LAVENDER   = rgb565(220, 175, 255);
 
 inline uint16_t tempColor(float tempC) {
     if (tempC < 4.0f) return COL_BLUE;
@@ -125,59 +129,89 @@ inline void drawHeadwear11(Adafruit_GFX& g, int16_t x, int16_t y, Headwear h) {
         // Folded brim
         g.fillRect(x + 1, y + 8, 9, 2, COL_ORANGE);
     } else if (h == Headwear::SunHat) {
-        // Cap dome + visor
-        g.fillRect(x + 3, y + 3, 5, 2, COL_YELLOW);
-        g.fillRect(x + 2, y + 5, 7, 3, COL_YELLOW);
-        g.fillRect(x + 1, y + 8, 9, 2, COL_ORANGE);
-    } else {
-        // Subtle dash indicating no hat needed
-        g.drawFastHLine(x + 3, y + 6, 5, COL_DARK_GRAY);
+        // Trucker cap (side profile: cyan back, white front panel, flat blue visor)
+        g.drawPixel(x + 3, y + 2, COL_WHITE);
+        g.drawFastHLine(x + 2, y + 3, 2, COL_CYAN);
+        g.drawFastHLine(x + 4, y + 3, 2, COL_WHITE);
+        g.fillRect(x + 1, y + 4, 3, 3, COL_CYAN);
+        g.fillRect(x + 4, y + 4, 3, 3, COL_WHITE);
+        g.drawFastHLine(x + 1, y + 7, 10, COL_BLUE);
     }
+    // Headwear::None -> leave slot blank
 }
 
 inline void drawOuterwear11(Adafruit_GFX& g, int16_t x, int16_t y, Outerwear o) {
     switch (o) {
         case Outerwear::WinterCoat:
-            // Puffy blue winter coat with collar + zipper
-            g.fillRect(x + 3, y + 1, 5, 2, COL_WHITE);   // Fur/collar
-            g.fillRect(x + 2, y + 3, 7, 7, COL_BLUE);    // Torso
-            g.fillRect(x + 0, y + 3, 2, 6, COL_BLUE);    // Left sleeve
-            g.fillRect(x + 9, y + 3, 2, 6, COL_BLUE);    // Right sleeve
-            g.drawFastVLine(x + 5, y + 3, 7, COL_CYAN);  // Zipper
+            // Blue quilted puffer coat with white fur collar, cuffs & cyan zipper
+            g.drawFastHLine(x + 3, y + 0, 5, COL_WHITE);
+            g.fillRect(x + 2, y + 1, 2, 1, COL_WHITE);
+            g.fillRect(x + 7, y + 1, 2, 1, COL_WHITE);
+            g.fillRect(x + 4, y + 1, 3, 1, COL_BLUE);
+            g.drawFastHLine(x + 1, y + 2, 9, COL_BLUE);
+            g.drawFastHLine(x + 0, y + 3, 11, COL_BLUE);
+            // Sleeves separated from torso by 1px gap
+            g.fillRect(x + 0, y + 4, 2, 4, COL_BLUE);
+            g.fillRect(x + 9, y + 4, 2, 4, COL_BLUE);
+            g.drawFastHLine(x + 0, y + 8, 2, COL_WHITE);  // Cuffs
+            g.drawFastHLine(x + 9, y + 8, 2, COL_WHITE);
+            // Quilted torso
+            g.fillRect(x + 3, y + 4, 5, 7, COL_BLUE);
+            g.drawFastHLine(x + 3, y + 4, 5, COL_NAVY);
+            g.drawFastHLine(x + 3, y + 6, 5, COL_NAVY);
+            g.drawFastHLine(x + 3, y + 8, 5, COL_NAVY);
+            g.drawFastVLine(x + 5, y + 1, 10, COL_CYAN);  // Zipper
             break;
 
         case Outerwear::Jacket:
-            // Mid-weight green jacket with zipper
-            g.fillRect(x + 3, y + 2, 5, 1, COL_GREEN);
-            g.fillRect(x + 2, y + 3, 7, 7, COL_GREEN);
-            g.fillRect(x + 0, y + 3, 2, 5, COL_GREEN);
-            g.fillRect(x + 9, y + 3, 2, 5, COL_GREEN);
-            g.drawFastVLine(x + 5, y + 3, 7, COL_DARK_GRAY);
+            // Open green mid-weight jacket over white shirt
+            g.drawPixel(x + 3, y + 1, COL_GREEN);
+            g.drawPixel(x + 7, y + 1, COL_GREEN);
+            g.drawFastHLine(x + 2, y + 2, 2, COL_GREEN);
+            g.drawFastHLine(x + 7, y + 2, 2, COL_GREEN);
+            g.drawFastHLine(x + 4, y + 2, 3, COL_WHITE);
+            g.drawFastHLine(x + 1, y + 3, 9, COL_GREEN);
+            g.drawFastHLine(x + 0, y + 4, 11, COL_GREEN);
+            g.fillRect(x + 0, y + 5, 2, 4, COL_GREEN);
+            g.fillRect(x + 9, y + 5, 2, 4, COL_GREEN);
+            g.fillRect(x + 3, y + 5, 5, 5, COL_GREEN);
+            g.drawFastVLine(x + 5, y + 3, 7, COL_WHITE);
             break;
 
         case Outerwear::Hoodie:
-            // Purple/amber longsleeve hoodie
-            g.fillRect(x + 3, y + 1, 5, 2, COL_PURPLE);  // Hood
-            g.fillRect(x + 2, y + 3, 7, 7, COL_PURPLE);
-            g.fillRect(x + 0, y + 3, 2, 5, COL_PURPLE);
-            g.fillRect(x + 9, y + 3, 2, 5, COL_PURPLE);
-            g.drawFastHLine(x + 3, y + 7, 5, COL_WHITE);  // Pocket line
+            // Purple pullover hoodie with hollow hood, drawstrings & kangaroo pocket
+            g.drawFastHLine(x + 3, y + 0, 5, COL_PURPLE);
+            g.drawPixel(x + 3, y + 1, COL_PURPLE);
+            g.drawPixel(x + 7, y + 1, COL_PURPLE);
+            g.drawFastHLine(x + 2, y + 2, 7, COL_PURPLE);
+            g.drawFastHLine(x + 1, y + 3, 9, COL_PURPLE);
+            g.drawFastHLine(x + 0, y + 4, 11, COL_PURPLE);
+            g.fillRect(x + 0, y + 5, 2, 4, COL_PURPLE);
+            g.fillRect(x + 9, y + 5, 2, 4, COL_PURPLE);
+            g.fillRect(x + 3, y + 5, 5, 5, COL_PURPLE);
+            g.drawFastVLine(x + 4, y + 3, 2, COL_WHITE);     // Drawstring L
+            g.drawFastVLine(x + 6, y + 3, 2, COL_WHITE);     // Drawstring R
+            g.drawFastHLine(x + 4, y + 7, 3, COL_LAVENDER);  // Pocket
+            g.drawFastHLine(x + 3, y + 8, 5, COL_LAVENDER);
             break;
 
         case Outerwear::TShirt:
-            // Short-sleeve orange/yellow T-shirt
-            g.fillRect(x + 2, y + 2, 7, 8, COL_ORANGE);
-            g.fillRect(x + 0, y + 2, 2, 3, COL_ORANGE);  // Short sleeve L
-            g.fillRect(x + 9, y + 2, 2, 3, COL_ORANGE);  // Short sleeve R
-            g.fillRect(x + 4, y + 2, 3, 1, 0);           // Neckline cutout
+            // Short-sleeve orange T-shirt with U-neckline
+            g.drawFastHLine(x + 2, y + 2, 2, COL_ORANGE);
+            g.drawFastHLine(x + 7, y + 2, 2, COL_ORANGE);
+            g.drawFastHLine(x + 1, y + 3, 4, COL_ORANGE);
+            g.drawFastHLine(x + 6, y + 3, 4, COL_ORANGE);
+            g.drawFastHLine(x + 0, y + 4, 11, COL_ORANGE);
+            g.drawFastHLine(x + 0, y + 5, 2, COL_ORANGE);    // Short sleeve L
+            g.drawFastHLine(x + 9, y + 5, 2, COL_ORANGE);    // Short sleeve R
+            g.fillRect(x + 3, y + 5, 5, 5, COL_ORANGE);
             break;
     }
 }
 
 inline void drawRainGear11(Adafruit_GFX& g, int16_t x, int16_t y, bool needed) {
     if (!needed) {
-        g.drawFastHLine(x + 3, y + 6, 5, COL_DARK_GRAY);
-        return;
+        return;  // Leave slot blank when no rain gear needed
     }
     // Umbrella icon (clear & recognizable at 11x11)
     g.drawFastHLine(x + 3, y + 2, 5, COL_CYAN);

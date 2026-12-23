@@ -18,8 +18,6 @@ constexpr uint8_t MAX_BRIGHTNESS = 50;
 // ============================================================================
 // HUB75 Pin Mapping (Panel JIN -> ESP32-S3)
 // ============================================================================
-// NOTE: On this Waveshare 64x64 panel revision, JIN has NO D pin (tied to GND),
-// while E IS present. PIN_D is intentionally -1 and IO13 is left unconnected.
 constexpr int8_t PIN_R1  = 4;
 constexpr int8_t PIN_G1  = 5;
 constexpr int8_t PIN_B1  = 6;
@@ -30,7 +28,7 @@ constexpr int8_t PIN_B2  = 16;
 constexpr int8_t PIN_A   = 10;
 constexpr int8_t PIN_B   = 11;
 constexpr int8_t PIN_C   = 12;
-constexpr int8_t PIN_D   = 13; 
+constexpr int8_t PIN_D   = 13;
 constexpr int8_t PIN_E   = 14;
 
 constexpr int8_t PIN_CLK = 17;
@@ -54,4 +52,3 @@ constexpr int8_t PIN_I2C_SCL = 9;
 // Shelly BLU H&T (BTHome v2)
 // ============================================================================
 constexpr uint16_t BTHOME_SERVICE_UUID = 0xFCD2;
-constexpr uint32_t BLE_SCAN_DURATION_SEC = 10;
